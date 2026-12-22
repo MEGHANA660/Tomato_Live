@@ -1,0 +1,134 @@
+import Fastify, { type FastifyRequest } from 'fastify';
+import swagger from '@fastify/swagger';
+import swaggerUi from '@fastify/swagger-ui';
+import { id, pool, tx } from './infra.ts';
+import { authenticate, hashPassword, sign, verifyPassword, type Role } from './auth.ts';
+import { AppError, errorBody, forbidden } from './errors.ts';
+import * as orders from './modules/orders.ts';
+
+const str = { type: 'string', minLength: 1, maxLength: 200 } as const;
+const lat = { type: 'number', minimum: -85, maximum: 85 } as const;
+const lng = { type: 'number', minimum: -180, maximum: 180 } as const;
+const point = { type: 'object', required: ['lat', 'lng'], properties: { lat, lng } } as const;
+const obj = (required: string[], properties: object) => ({ type: 'object', required, properties });
+const secured = [{ bearer: [] as string[] }];
+
+export async function buildApp(opts: { logger?: boolean } = {}) {
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024, trustProxy: true });
+
+  await app.register(swagger, {
+    openapi: {
+      info: { title: 'Tomato Live API', version: '1.0.0' },
+      components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } } },
+    },
+  });
+  await app.register(swaggerUi, { routePrefix: '/docs' });
+
+  app.setErrorHandler((err: any, req, reply) => {
+    if (err.validation) return reply.code(400).send(errorBody('VALIDATION_ERROR', err.message, err.validation));
+    if (err instanceof AppError) return reply.code(err.statusCode).send(errorBody(err.code, err.message, err.details));
+    if (err.statusCode >= 400 && err.statusCode < 500) {
+      return reply.code(err.statusCode).send(errorBody('BAD_REQUEST', err.message));
+    }
+    req.log.error(err);
+    console.error(err);
+    return reply.code(500).send(errorBody('INTERNAL', 'Something went wrong'));
+  });
+  app.setNotFoundHandler((_req, reply) => reply.code(404).send(errorBody('NOT_FOUND', 'Route not found')));
+
+  // Validate credentials before body validation, so anonymous callers get 401 and not 400.
+  const guard = (...roles: Role[]) => async (req: FastifyRequest) => {
+    authenticate(req, ...roles);
+  };
+
+  app.get('/health', async () => {
+    await pool.query('SELECT 1');
+    return { ok: true };
+  });
+
+  app.post('/api/auth/register', {
+    schema: {
+      tags: ['auth'],
+      body: obj(['email', 'password', 'role'], {
+        email: { ...str, pattern: '^[^@\\s]+@[^@\\s]+$' },
+        password: { type: 'string', minLength: 8, maxLength: 200 },
+        role: { type: 'string', enum: ['customer', 'restaurant', 'rider'] },
+        name: str,
+        location: point,
+        capacity: { type: 'integer', minimum: 1, maximum: 10 },
+      }),
+    },
+  }, async (req, reply) => {
+    const b = req.body as any;
+    if (b.role === 'restaurant' && !b.location) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'Restaurants need a location');
+    }
+    const userId = id(b.role.slice(0, 3));
+    const hash = await hashPassword(b.password);
+    await tx(async (c) => {
+      const res = await c.query(
+        `INSERT INTO users(id, role, email, password_hash, name, lat, lng) VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (email) DO NOTHING`,
+        [userId, b.role, b.email.toLowerCase(), hash, b.name ?? null, b.location?.lat ?? null, b.location?.lng ?? null],
+      );
+      if (!res.rowCount) throw new AppError(409, 'EMAIL_TAKEN', 'Email already registered');
+      if (b.role === 'rider') await c.query('INSERT INTO riders(id, capacity) VALUES ($1,$2)', [userId, b.capacity ?? 2]);
+    });
+    reply.code(201);
+    return { id: userId, role: b.role, token: sign({ id: userId, role: b.role }) };
+  });
+
+  app.post('/api/auth/login', {
+    schema: { tags: ['auth'], body: obj(['email', 'password'], { email: str, password: str }) },
+  }, async (req) => {
+    const { email, password } = req.body as { email: string; password: string };
+    const u = (await pool.query('SELECT id, role, password_hash FROM users WHERE email=$1', [email.toLowerCase()])).rows[0];
+    if (!u || !(await verifyPassword(password, u.password_hash))) {
+      throw new AppError(401, 'UNAUTHENTICATED', 'Wrong email or password');
+    }
+    return { id: u.id, role: u.role, token: sign(u) };
+  });
+
+  app.post('/api/orders', {
+    preValidation: guard('customer'),
+    schema: {
+      tags: ['orders'], security: secured,
+      headers: obj(['idempotency-key'], { 'idempotency-key': str }),
+      body: obj(['restaurant_id'], {
+        restaurant_id: str,
+        items: {
+          type: 'array', maxItems: 100,
+          items: obj(['name'], {
+            name: str,
+            qty: { type: 'integer', minimum: 1, maximum: 100 },
+            price: { type: 'number', minimum: 0, maximum: 1_000_000 },
+          }),
+        },
+        total: { type: 'number', minimum: 0, maximum: 100_000_000 },
+        delivery: point,
+      }),
+    },
+  }, async (req, reply) => {
+    const actor = authenticate(req, 'customer');
+    const { order, replayed } = await orders.createOrder(actor.id, req.headers['idempotency-key'] as string, req.body as orders.NewOrder);
+    reply.code(201).header('idempotent-replayed', String(replayed));
+    return order;
+  });
+
+  app.get('/api/orders/:id', {
+    preValidation: guard(),
+    schema: { tags: ['orders'], security: secured },
+  }, async (req) => {
+    const actor = authenticate(req);
+    const row = await orders.getOrder((req.params as any).id);
+    orders.assertCanView(actor, row);
+    return orders.toJson(row);
+  });
+
+  app.post('/api/orders/:id/status', {
+    preValidation: guard('customer', 'restaurant', 'rider', 'admin'),
+    schema: { tags: ['orders'], security: secured, body: obj(['status'], { status: { type: 'string', enum: [...orders.STATUSES] } }) },
+  }, async (req) => orders.changeStatus(authenticate(req), (req.params as any).id, (req.body as any).status));
+
+  return app;
+}
