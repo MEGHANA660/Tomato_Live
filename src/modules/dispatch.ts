@@ -1,3 +1,4 @@
+import { AppError, notFound } from '../errors.ts';
 import { id, pool, tx } from '../infra.ts';
 import { nearbyRiders } from './locations.ts';
 
@@ -32,4 +33,22 @@ export async function offerOrder(orderId: string) {
     }
     return 'No free rider nearby';
   });
+}
+export async function acceptOffer(riderId: string, offerId: string) {
+  const found = (await pool.query('SELECT order_id FROM offers WHERE id=$1 AND rider_id=$2', [offerId, riderId])).rows[0];
+  if (!found) throw notFound('Offer');
+
+  await tx(async (c) => {
+    const order = (await c.query('SELECT status, rider_id FROM orders WHERE id=$1 FOR UPDATE', [found.order_id])).rows[0];
+    const offer = (await c.query('SELECT status, expires_at <= clock_timestamp() AS late FROM offers WHERE id=$1', [offerId])).rows[0];
+    if (offer.status === 'accepted' && order.rider_id === riderId) return; // same rider retrying
+    if (offer.status !== 'pending' || offer.late) throw new AppError(409, 'OFFER_EXPIRED', 'Offer no longer available');
+    if (order.status !== 'READY' || order.rider_id) throw new AppError(409, 'ORDER_UNAVAILABLE', 'Order cannot be assigned');
+
+    const claimed = await c.query('UPDATE riders SET load = load + 1 WHERE id=$1 AND load < capacity', [riderId]);
+    if (!claimed.rowCount) throw new AppError(409, 'CAPACITY_EXCEEDED', 'Rider is full');
+    await c.query(`UPDATE offers SET status='accepted' WHERE id=$1`, [offerId]);
+    await c.query('UPDATE orders SET rider_id=$2, assigned_at=now() WHERE id=$1', [found.order_id, riderId]);
+  });
+  return { offer_id: offerId, order_id: found.order_id, status: 'accepted' };
 }
