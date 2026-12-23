@@ -53,3 +53,9 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
   PRIMARY KEY (customer_id, key)
 );
 
+CREATE TABLE IF NOT EXISTS webhook_events (
+  id text PRIMARY KEY,
+  order_id text NOT NULL,
+  received_at timestamptz NOT NULL DEFAULT now()
+);
+
