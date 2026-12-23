@@ -19,7 +19,7 @@ export async function offerOrder(orderId: string) {
     for (const riderId of riders) {
       const rider = (await c.query('SELECT load, capacity FROM riders WHERE id=$1 FOR UPDATE SKIP LOCKED', [riderId])).rows[0];
       if (!rider) continue;
-      const asked = await c.query('SELECT 1 FROM offers WHERE order_id=$1 AND rider_id=$2', [orderId, riderId]);
+      const asked = await c.query(`SELECT 1 FROM offers WHERE order_id=$1 AND rider_id=$2 AND created_at > now() - interval '90 seconds'`, [orderId, riderId]);
       if (asked.rowCount) continue;
       const pending = await c.query(`SELECT 1 FROM offers WHERE rider_id=$1 AND status='pending' AND expires_at > now()`, [riderId]);
       if (rider.load + pending.rows.length >= rider.capacity) continue;

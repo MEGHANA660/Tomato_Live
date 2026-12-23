@@ -2,6 +2,8 @@ import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { id, migrate, pool } from './infra.ts';
 import { hashPassword } from './auth.ts';
+import { startWorker } from './worker.ts';
+startWorker();
 
 await migrate();
 if (config.adminEmail && config.adminPassword) {

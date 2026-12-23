@@ -1,3 +1,4 @@
+import { enqueueDispatch } from './queue.ts';
 import { acceptOffer } from './modules/dispatch.ts';
 import { recordPing } from './modules/locations.ts';
 import { processPayment, signPayload, verifySignature } from './modules/payments.ts';
@@ -131,7 +132,11 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   app.post('/api/orders/:id/status', {
     preValidation: guard('customer', 'restaurant', 'rider', 'admin'),
     schema: { tags: ['orders'], security: secured, body: obj(['status'], { status: { type: 'string', enum: [...orders.STATUSES] } }) },
-  }, async (req) => orders.changeStatus(authenticate(req), (req.params as any).id, (req.body as any).status));
+  }, async (req) => {
+    const order = await orders.changeStatus(authenticate(req), (req.params as any).id, (req.body as any).status);
+    if (order.status === 'READY') await enqueueDispatch(order.id);
+    return order;
+  });
 
     await app.register(async (scope) => {
     scope.removeAllContentTypeParsers();
