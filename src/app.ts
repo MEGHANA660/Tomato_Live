@@ -1,3 +1,5 @@
+import { recordPing } from './modules/locations.ts';
+import { processPayment, signPayload, verifySignature } from './modules/payments.ts';
 import Fastify, { type FastifyRequest } from 'fastify';
 import swagger from '@fastify/swagger';
 import swaggerUi from '@fastify/swagger-ui';
@@ -22,7 +24,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
       components: { securitySchemes: { bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } } },
     },
   });
-  await app.register(swaggerUi, { routePrefix: '/docs' });
+  await app.register(swaggerUi, { routePrefix: '/docs', uiConfig: { persistAuthorization: true } });
 
   app.setErrorHandler((err: any, req, reply) => {
     if (err.validation) return reply.code(400).send(errorBody('VALIDATION_ERROR', err.message, err.validation));
@@ -130,5 +132,39 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     schema: { tags: ['orders'], security: secured, body: obj(['status'], { status: { type: 'string', enum: [...orders.STATUSES] } }) },
   }, async (req) => orders.changeStatus(authenticate(req), (req.params as any).id, (req.body as any).status));
 
+    await app.register(async (scope) => {
+    scope.removeAllContentTypeParsers();
+    scope.addContentTypeParser('*', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    scope.post('/api/payments/webhook', { schema: { tags: ['payments'] } }, async (req) => {
+      const raw = (req.body as Buffer | undefined) ?? Buffer.alloc(0);
+      verifySignature(raw, req.headers['x-signature'] as string | undefined);
+      let e: any;
+      try { e = JSON.parse(raw.toString()); } catch { throw new AppError(400, 'VALIDATION_ERROR', 'Invalid JSON'); }
+      if (e?.type !== 'payment.succeeded') return { received: true, ignored: true };
+      if (typeof e.id !== 'string' || typeof e.data?.order_id !== 'string' || typeof e.data.amount !== 'number')
+        throw new AppError(400, 'VALIDATION_ERROR', 'Missing fields');
+      return processPayment(e);
+    });
+  });
+
+  if (process.env.ENABLE_EVAL_HOOKS === 'true') {
+    app.post('/api/eval/pay/:orderId', { preValidation: guard('customer'), schema: { tags: ['eval'], security: secured } }, async (req) => {
+      const order = await orders.getOrder((req.params as any).orderId);
+      orders.assertCanView(authenticate(req, 'customer'), order);
+      const raw = JSON.stringify({ id: id('evt'), type: 'payment.succeeded', data: { order_id: order.id, amount: Number(order.total) } });
+      const res = await app.inject({ method: 'POST', url: '/api/payments/webhook',
+        headers: { 'content-type': 'application/json', 'x-signature': signPayload(raw) }, payload: raw });
+      return res.json();
+    });
+  }
+    app.post('/api/riders/:id/location', {
+    preValidation: guard('rider'),
+    schema: { tags: ['riders'], security: secured, body: point },
+  }, async (req, reply) => {
+    const actor = authenticate(req, 'rider');
+    if (actor.id !== (req.params as any).id) throw forbidden();
+    await recordPing(actor.id, req.body as { lat: number; lng: number });
+    return reply.code(204).send();
+  });
   return app;
 }
