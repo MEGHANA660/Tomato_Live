@@ -1,3 +1,4 @@
+import { acceptOffer } from './modules/dispatch.ts';
 import { recordPing } from './modules/locations.ts';
 import { processPayment, signPayload, verifySignature } from './modules/payments.ts';
 import Fastify, { type FastifyRequest } from 'fastify';
@@ -165,6 +166,19 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     if (actor.id !== (req.params as any).id) throw forbidden();
     await recordPing(actor.id, req.body as { lat: number; lng: number });
     return reply.code(204).send();
+  });
+    app.get('/api/riders/:id/offers', { preValidation: guard('rider'), schema: { tags: ['riders'], security: secured } }, async (req) => {
+    const actor = authenticate(req, 'rider');
+    if (actor.id !== (req.params as any).id) throw forbidden();
+    const { rows } = await pool.query(
+      `SELECT id AS offer_id, order_id FROM offers WHERE rider_id=$1 AND status='pending' AND expires_at > now()`, [actor.id]);
+    return { offers: rows };
+  });
+
+  app.post('/api/riders/:id/offers/:offerId/accept', { preValidation: guard('rider'), schema: { tags: ['riders'], security: secured } }, async (req) => {
+    const actor = authenticate(req, 'rider');
+    if (actor.id !== (req.params as any).id) throw forbidden();
+    return acceptOffer(actor.id, (req.params as any).offerId);
   });
   return app;
 }
