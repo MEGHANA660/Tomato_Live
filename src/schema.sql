@@ -59,3 +59,14 @@ CREATE TABLE IF NOT EXISTS webhook_events (
   received_at timestamptz NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS offers (
+  id text PRIMARY KEY,
+  order_id text NOT NULL REFERENCES orders(id),
+  rider_id text NOT NULL REFERENCES riders(id),
+  status text NOT NULL CHECK (status IN ('pending','accepted','expired','cancelled')),
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_offer_per_order
+  ON offers(order_id) WHERE status IN ('pending','accepted');
+
