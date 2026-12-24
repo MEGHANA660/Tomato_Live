@@ -1,3 +1,5 @@
+import rateLimit from '@fastify/rate-limit';
+import { redis } from './modules/locations.ts';
 import { ask, delayReport } from './modules/support.ts';
 import { track } from './modules/tracking.ts';
 import { enqueueDispatch } from './queue.ts';
@@ -20,7 +22,7 @@ const obj = (required: string[], properties: object) => ({ type: 'object', requi
 const secured = [{ bearer: [] as string[] }];
 
 export async function buildApp(opts: { logger?: boolean } = {}) {
-  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024, trustProxy: true });
+  const app = Fastify({ logger: opts.logger ?? false, bodyLimit: 64 * 1024, trustProxy: true, });
 
   await app.register(swagger, {
     openapi: {
@@ -29,6 +31,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     },
   });
   await app.register(swaggerUi, { routePrefix: '/docs', uiConfig: { persistAuthorization: true } });
+  await app.register(rateLimit, { global: false, redis });
 
   app.setErrorHandler((err: any, req, reply) => {
     if (err.validation) return reply.code(400).send(errorBody('VALIDATION_ERROR', err.message, err.validation));
@@ -85,6 +88,7 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   });
 
   app.post('/api/auth/login', {
+    config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
     schema: { tags: ['auth'], body: obj(['email', 'password'], { email: str, password: str }) },
   }, async (req) => {
     const { email, password } = req.body as { email: string; password: string };
