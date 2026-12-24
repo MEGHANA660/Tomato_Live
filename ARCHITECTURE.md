@@ -1,5 +1,5 @@
 # Architecture
-![HLD](docs/hld .png)
+![Architecture](docs/architecture.png)
 ![Dispatch](docs/lld-dispatch.png)
 ![Data model](docs/lld-data.png)
 
