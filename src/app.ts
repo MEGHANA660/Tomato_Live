@@ -154,6 +154,39 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
   });
 
   if (process.env.ENABLE_EVAL_HOOKS === 'true') {
+    app.post('/api/eval/actors', {
+      schema: {
+        tags: ['eval'],
+        body: obj(['near'], {
+          riders: { type: 'integer', minimum: 0, maximum: 1000 },
+          restaurants: { type: 'integer', minimum: 0, maximum: 1000 },
+          customers: { type: 'integer', minimum: 0, maximum: 1000 },
+          near: point,
+          rider_capacity: { type: 'integer', minimum: 1, maximum: 10 },
+        }),
+      },
+    }, async (req) => {
+      const b = req.body as any;
+      const capacity = b.rider_capacity ?? 2;
+      const make = (role: Role, n = 0) => Array.from({ length: n }, () => {
+        const uid = id(role.slice(0, 3));
+        return { id: uid, token: sign({ id: uid, role }) };
+      });
+      const riders = make('rider', b.riders);
+      const restaurants = make('restaurant', b.restaurants);
+      const customers = make('customer', b.customers);
+      await tx(async (c) => {
+        for (const r of riders) {
+          await c.query(`INSERT INTO users(id, role) VALUES ($1,'rider')`, [r.id]);
+          await c.query('INSERT INTO riders(id, capacity) VALUES ($1,$2)', [r.id, capacity]);
+        }
+        for (const r of restaurants) {
+          await c.query(`INSERT INTO users(id, role, lat, lng) VALUES ($1,'restaurant',$2,$3)`, [r.id, b.near.lat, b.near.lng]);
+        }
+        for (const x of customers) await c.query(`INSERT INTO users(id, role) VALUES ($1,'customer')`, [x.id]);
+      });
+      return { riders: riders.map((r) => ({ ...r, capacity })), restaurants, customers };
+    });
     app.post('/api/eval/pay/:orderId', { preValidation: guard('customer'), schema: { tags: ['eval'], security: secured } }, async (req) => {
       const order = await orders.getOrder((req.params as any).orderId);
       orders.assertCanView(authenticate(req, 'customer'), order);
