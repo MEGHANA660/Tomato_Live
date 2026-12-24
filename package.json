@@ -7,7 +7,10 @@
     "test": "tsx --test --test-force-exit tests/*.test.ts",
     "start": "tsx src/server.ts",
     "dev": "tsx watch src/server.ts",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "demo": "node scripts/demo.mjs",
+    "load": "node scripts/load.mjs",
+    "track": "node scripts/track.mjs"
   },
   "keywords": [],
   "author": "",
