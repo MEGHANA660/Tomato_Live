@@ -1,3 +1,5 @@
+import { ask, delayReport } from './modules/support.ts';
+import { track } from './modules/tracking.ts';
 import { enqueueDispatch } from './queue.ts';
 import { acceptOffer } from './modules/dispatch.ts';
 import { recordPing } from './modules/locations.ts';
@@ -218,5 +220,20 @@ export async function buildApp(opts: { logger?: boolean } = {}) {
     if (actor.id !== (req.params as any).id) throw forbidden();
     return acceptOffer(actor.id, (req.params as any).offerId);
   });
+  app.get('/api/orders/:id/track', { preValidation: guard(), schema: { tags: ['tracking'], security: secured } }, async (req, reply) => {
+    const order = await orders.getOrder((req.params as any).id);
+    orders.assertCanView(authenticate(req), order);
+    reply.hijack();
+    track(order.id, reply.raw);
+  });
+  app.post('/api/support/ask', {
+    preValidation: guard('customer', 'admin'),
+    schema: { tags: ['support'], security: secured, body: obj(['question'], { question: str, order_id: str }) },
+  }, async (req) => {
+    const { question, order_id } = req.body as any;
+    return ask(authenticate(req), question, order_id);
+  });
+
+  app.get('/api/support/delays', { preValidation: guard('admin'), schema: { tags: ['support'], security: secured } }, async () => delayReport());
   return app;
 }
