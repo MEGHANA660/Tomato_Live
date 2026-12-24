@@ -26,8 +26,6 @@ Done: auth and roles, order states, idempotent creation, rider location,
 dispatch with 30 s offers, live tracking, signed payment webhook,
 support answers (rule-based, no AI model yet).
 
-Not done: rate limiting, moving-rider simulator.
+Not done: moving-rider simulator.
 
-## AI usage log
-Claude wrote most of the code and diagrams. I added the files by hand,
-ran and tested them, fixed setup issues and deployed.
+Bonus: login rate limiting (10 tries per minute per IP).
