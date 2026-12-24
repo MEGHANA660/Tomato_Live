@@ -14,3 +14,7 @@ export async function nearbyRiders(lat: number, lng: number) {
   }
   return online;
 }
+export async function getPosition(riderId: string) {
+  const [p] = await redis.geopos('riders:geo', riderId);
+  return p ? { lat: Number(p[1]), lng: Number(p[0]) } : null;
+}
