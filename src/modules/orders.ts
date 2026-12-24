@@ -115,6 +115,9 @@ export async function changeStatus(actor: Actor, orderId: string, to: Status) {
     if (o.rider_id && (to === 'DELIVERED' || to === 'CANCELLED')) {
       await c.query('UPDATE riders SET load = load - 1 WHERE id=$1', [o.rider_id]);
     }
+    if (to === 'CANCELLED') {
+      await c.query(`UPDATE offers SET status='cancelled' WHERE order_id=$1 AND status IN ('pending','accepted')`, [orderId]);
+    }
     const { rows } = await c.query('UPDATE orders SET status=$2 WHERE id=$1 RETURNING *', [orderId, to]);
     await logEvent(c, orderId, to, { by: actor.role });
     return rows[0];
