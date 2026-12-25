@@ -51,32 +51,35 @@ export const isGrounded = (text: string, status: string) =>
   CLAIMS.every(([pattern, allowed]) => !pattern.test(text) || allowed.includes(status));
 
 async function askModel(question: string, facts: object) {
-  const messages: any[] = [{ role: 'user', content: question }];
-  const call = async (extra: object) => {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
+  const base = {
+    model: process.env.GEMINI_MODEL ?? 'gemini-3.8-flash',
+    system_instruction: 'You are food delivery support. Always call get_order and state only facts from its result. Never guess. Answer in at most three sentences.',
+    tools: [{ type: 'function', name: 'get_order', description: 'Real status, ETA and delay reason of this order', parameters: { type: 'object', properties: {} } }],
+  };
+  const call = async (body: object) => {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/interactions', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY!, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({
-        model: process.env.ANTHROPIC_MODEL ?? 'claude-haiku-5-5',
-        max_tokens: 400,
-        system: 'You are food delivery support. Use get_order and state only facts from its result. Never guess. Answer in at most three sentences.',
-        tools: [{ name: 'get_order', description: 'Real data for this order', input_schema: { type: 'object', properties: {} } }],
-        messages,
-        ...extra,
-      }),
-      signal: AbortSignal.timeout(8000),
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY! },
+      body: JSON.stringify({ ...base, ...body }),
+      signal: AbortSignal.timeout(15000),
     });
     if (!res.ok) throw new Error(`model API ${res.status}: ${await res.text()}`);
     return (await res.json()) as any;
   };
-  const first = await call({ tool_choice: { type: 'tool', name: 'get_order' } });
-  const uses = first.content.filter((b: any) => b.type === 'tool_use');
-  messages.push({ role: 'assistant', content: first.content });
-  messages.push({ role: 'user', content: uses.map((u: any) => ({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(facts) })) });
-  const second = await call({});
-  return second.content.map((b: any) => b.text ?? '').join('').trim();
+  const first = await call({ input: question });
+  const tool = first.steps?.find((s: any) => s.type === 'function_call');
+  if (!tool) throw new Error('model did not call the tool');
+  const second = await call({
+    previous_interaction_id: first.id,
+    input: [{ type: 'function_result', name: tool.name, call_id: tool.id, result: [{ type: 'text', text: JSON.stringify(facts) }] }],
+  });
+  return (second.steps ?? [])
+    .filter((s: any) => s.type === 'model_output')
+    .flatMap((s: any) => s.content ?? [])
+    .map((c: any) => c.text ?? '')
+    .join('')
+    .trim();
 }
-
 export async function ask(actor: Actor, question: string, orderId?: string) {
   let order;
   if (orderId) {
@@ -90,7 +93,7 @@ export async function ask(actor: Actor, question: string, orderId?: string) {
   const eta = facts.eta_minutes ? ` Expected in about ${facts.eta_minutes} minutes.` : '';
   let answer = `Your order ${STATUS_TEXT[facts.status]}. ${REASON_TEXT[facts.delay_reason]}${eta}`;
   let source = 'template';
-  if (process.env.ANTHROPIC_API_KEY) {
+  if (process.env.GEMINI_API_KEY) {
     try {
       const text = await askModel(question, facts);
       if (text && isGrounded(text, facts.status)) [answer, source] = [text, 'model'];
