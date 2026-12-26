@@ -6,6 +6,23 @@ Built with TypeScript, Fastify, PostgreSQL, Redis and BullMQ.
 **Live:** https://tomato-live-ea9f.onrender.com/docs
 (It runs on free hosting, so the first request can take about 50 seconds.)
 
+## Architecture
+![Architecture](docs/architecture.png)
+
+Customers, restaurants and riders talk to one Fastify API. PostgreSQL keeps orders and users. Redis keeps live rider locations and the job queue. A background worker takes jobs from the queue and finds riders, so requests don't wait for dispatch.
+
+### How an order gets a rider
+![Dispatch flow](docs/lld-dispatch.png)
+
+When the restaurant marks an order READY, a job is added to the queue. The worker finds nearby riders, locks the order and a rider in the database, and creates an offer that lasts 30 seconds. If the rider accepts in time, the order is theirs. A late accept gets an error (409).
+
+### Data model
+![Data model](docs/lld-data.png)
+
+`users` holds every account, and `riders` adds capacity and current load. `orders` is the main table. `offers` records who was asked to deliver. `order_events` keeps the history, `idempotency_keys` stops duplicate orders, and `webhook_events` stops a payment being processed twice.
+
+Trade-offs are explained in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ## Run it on your machine
 ```
 docker compose up -d
