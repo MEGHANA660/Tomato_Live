@@ -34,7 +34,7 @@ You can also sign up with `POST /api/auth/register` as a customer, restaurant or
 - **Safety:** one order never gets two riders, and a rider never goes over capacity.
 - **Cancellation:** cancelling an order also cancels its open offer.
 - **Live tracking:** `GET /api/orders/:id/track` streams status, rider location and ETA (Server-Sent Events, event `update`).
-- **Support:** `POST /api/support/ask` answers "where is my order?" from real order data.
+- **Support:** `POST /api/support/ask` uses Gemini with a tool call on real order data, with a rule-based backup.
 - **Rate limiting (bonus):** login allows 10 tries per minute per IP.
 
 ## Limitations
